@@ -93,3 +93,84 @@ class TestModels:
         )
         assert r.status_code == 200
         assert r.content_length == 13
+
+
+from src.tools.fetch_client import (
+    BlockedError,
+    FetchError,
+    WebFetchClient,
+    check_response,
+)
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, content=b"<html><body>ok</body></html>"):
+        self.status_code = status_code
+        self.content = content
+        self.text = content.decode()
+        self.url = "https://example.com/"
+
+
+class TestCheckResponse:
+    def test_ok_page_passes(self):
+        check_response(FakeResponse())
+
+    @pytest.mark.parametrize("status", [202, 401, 403, 405, 429])
+    def test_block_statuses(self, status):
+        with pytest.raises(BlockedError):
+            check_response(FakeResponse(status))
+
+    def test_cloudflare_challenge_with_200(self):
+        body = b"<html><head><title>Just a moment...</title></head></html>"
+        with pytest.raises(BlockedError, match="Cloudflare"):
+            check_response(FakeResponse(200, body))
+
+    def test_marker_ignored_on_large_page(self):
+        body = b"captcha-delivery.com " + b"x" * 200_000
+        check_response(FakeResponse(200, body))
+
+    def test_not_found_is_plain_error(self):
+        with pytest.raises(FetchError) as info:
+            check_response(FakeResponse(404))
+        assert not isinstance(info.value, BlockedError)
+
+
+class TestFallbacks:
+    def _client(self, monkeypatch, responses):
+        calls = []
+
+        async def fake_get(url, timeout, session_args):
+            calls.append(session_args)
+            return responses[len(calls) - 1]
+
+        monkeypatch.setattr(WebFetchClient, "_get", staticmethod(fake_get))
+        return WebFetchClient(), calls
+
+    @pytest.mark.asyncio
+    async def test_primary_success_uses_safari_only(self, monkeypatch):
+        client, calls = self._client(monkeypatch, [FakeResponse()])
+        await client._fetch("https://example.com")
+        assert calls == [{"impersonate": "safari"}]
+
+    @pytest.mark.asyncio
+    async def test_block_falls_back_to_link_preview_agent(self, monkeypatch):
+        client, calls = self._client(monkeypatch, [FakeResponse(403), FakeResponse()])
+        response = await client._fetch("https://example.com")
+        assert response.status_code == 200
+        assert "Slackbot" in calls[1]["headers"]["User-Agent"]
+
+    @pytest.mark.asyncio
+    async def test_all_blocked_raises_primary_error(self, monkeypatch):
+        client, calls = self._client(
+            monkeypatch, [FakeResponse(403), FakeResponse(429), FakeResponse(429)]
+        )
+        with pytest.raises(BlockedError, match="403"):
+            await client._fetch("https://example.com")
+        assert len(calls) == 3
+
+    @pytest.mark.asyncio
+    async def test_not_found_does_not_retry(self, monkeypatch):
+        client, calls = self._client(monkeypatch, [FakeResponse(404)])
+        with pytest.raises(FetchError, match="404"):
+            await client._fetch("https://example.com")
+        assert len(calls) == 1

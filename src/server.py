@@ -46,11 +46,11 @@ async def fetch_url(
     include_tables: bool = True,
     timeout: int = 30,
 ) -> dict:
-    """Fetch a URL with Chrome TLS fingerprint and extract article content.
+    """Fetch a URL with a browser TLS fingerprint and extract article content.
 
-    Uses curl_cffi to replicate Chrome's TLS handshake (JA3/JA4 fingerprint),
-    bypassing anti-bot services like PerimeterX. Extracts article content
-    via trafilatura.
+    Gets past many bot checks (Cloudflare, Akamai, DataDome, PerimeterX).
+    Fails with an error, not a challenge page, when the site blocks the fetch.
+    Extracts article content via trafilatura.
 
     Args:
         url: The URL to fetch.
@@ -84,7 +84,7 @@ async def fetch_url(
 
 @mcp.tool()
 async def fetch_raw(url: str, timeout: int = 30) -> dict:
-    """Fetch a URL with Chrome TLS fingerprint and return raw HTML.
+    """Fetch a URL with a browser TLS fingerprint and return raw HTML.
 
     Returns the full page HTML without content extraction, truncated at 500KB.
     Useful when you need the complete page structure.
