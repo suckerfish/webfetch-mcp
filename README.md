@@ -17,7 +17,13 @@ Fetch a URL and extract article content as markdown, plain text, or HTML.
 **Note:** `favor_precision=True` produces tighter extraction with less boilerplate bleed (newsletter blocks, author bios). Default extraction favors recall.
 
 ### `fetch_raw`
-Fetch a URL and return raw HTML without extraction. Truncates at 500KB. Useful when you need the full page structure.
+Fetch a URL and return raw HTML without extraction. Useful when you need the full page structure.
+
+### Output paging
+Both tools return at most 40,000 characters per call. If `next_offset` is set in the result, call again with `offset=next_offset` for the next chunk.
+
+### Public addresses only
+Fetches go only to public internet addresses. The server resolves each URL and every redirect target, refuses private, loopback, link-local (cloud metadata), and CGNAT/Tailscale ranges, and pins curl to the checked IP. Set `WEBFETCH_ALLOW_PRIVATE=1` to turn this off for trusted local use.
 
 ## Quick Start
 

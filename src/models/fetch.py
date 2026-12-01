@@ -15,6 +15,9 @@ class FetchResult(BaseModel):
     content: str
     metadata: FetchMetadata
     output_format: str  # "markdown" | "txt" | "html"
+    total_length: int = 0
+    offset: int = 0
+    next_offset: int | None = None  # Pass as `offset` to get the next chunk. None: no more.
 
 
 class RawFetchResult(BaseModel):
@@ -22,3 +25,5 @@ class RawFetchResult(BaseModel):
     status_code: int
     url: str
     content_length: int
+    offset: int = 0
+    next_offset: int | None = None

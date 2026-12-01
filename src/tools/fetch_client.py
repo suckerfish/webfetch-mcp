@@ -2,15 +2,21 @@
 
 import asyncio
 import logging
+from urllib.parse import urljoin
 
 import trafilatura
+from curl_cffi import CurlOpt
 from curl_cffi.requests import AsyncSession, Response
 
 from ..models.fetch import FetchMetadata, FetchResult, RawFetchResult
+from .url_guard import UnsafeURLError, resolve_public
 
 logger = logging.getLogger(__name__)
 
-RAW_HTML_MAX_BYTES = 500_000
+# Characters returned per call. About 10k tokens. Longer output is paged with `offset`.
+PAGE_CHARS = 40_000
+MAX_REDIRECTS = 5
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 # Primary attempt: Safari TLS fingerprint with curl_cffi's matching default headers.
 # Safari passes more bot checks than Chrome impersonation (51% vs 34% on the
@@ -64,6 +70,14 @@ def check_response(response: Response) -> None:
         raise FetchError(f"HTTP {status}")
 
 
+def page_of(text: str, offset: int) -> tuple[str, int | None]:
+    """Return PAGE_CHARS characters of `text` from `offset`, and the next offset or None."""
+    if offset < 0 or (offset and offset >= len(text)):
+        raise FetchError(f"offset {offset} is out of range (length {len(text)})")
+    end = offset + PAGE_CHARS
+    return text[offset:end], (end if end < len(text) else None)
+
+
 class WebFetchClient:
     """Fetches web pages with a browser TLS fingerprint and extracts article content."""
 
@@ -77,8 +91,11 @@ class WebFetchClient:
         include_images: bool = False,
         include_tables: bool = True,
         timeout: int = 30,
+        offset: int = 0,
     ) -> FetchResult:
         """Fetch a URL and extract article content using trafilatura.
+
+        Returns at most PAGE_CHARS characters from `offset`.
 
         Raises:
             FetchError: The page is blocked, returned an HTTP error, or could not load.
@@ -107,10 +124,15 @@ class WebFetchClient:
             url=url,
         )
 
+        content = content or ""
+        chunk, next_offset = page_of(content, offset)
         return FetchResult(
-            content=content or "",
+            content=chunk,
             metadata=metadata,
             output_format=output_format,
+            total_length=len(content),
+            offset=offset,
+            next_offset=next_offset,
         )
 
     @staticmethod
@@ -135,19 +157,22 @@ class WebFetchClient:
         )
         return content, trafilatura.extract_metadata(html)
 
-    async def fetch_raw(self, url: str, timeout: int = 30) -> RawFetchResult:
-        """Fetch a URL and return raw HTML (truncated at 500KB).
+    async def fetch_raw(self, url: str, timeout: int = 30, offset: int = 0) -> RawFetchResult:
+        """Fetch a URL and return raw HTML, at most PAGE_CHARS characters from `offset`.
 
         Raises:
             FetchError: The page is blocked, returned an HTTP error, or could not load.
         """
         response = await self._fetch(url, timeout=timeout)
         text = response.text
+        chunk, next_offset = page_of(text, offset)
         return RawFetchResult(
-            html=text[:RAW_HTML_MAX_BYTES],
+            html=chunk,
             status_code=response.status_code,
             url=str(response.url),
             content_length=len(text),
+            offset=offset,
+            next_offset=next_offset,
         )
 
     async def _fetch(self, url: str, timeout: int = 30) -> Response:
@@ -180,8 +205,21 @@ class WebFetchClient:
 
     @staticmethod
     async def _get(url: str, timeout: int, session_args: dict) -> Response:
+        """GET `url`, following redirects here so that each target is checked and pinned."""
         try:
             async with AsyncSession(**session_args) as session:
-                return await session.get(url, timeout=timeout, allow_redirects=True)
+                for _ in range(MAX_REDIRECTS + 1):
+                    # curl_options is read on each request, so this pins the next one only.
+                    session.curl_options = {CurlOpt.RESOLVE: [await resolve_public(url)]}
+                    response = await session.get(url, timeout=timeout, allow_redirects=False)
+                    location = response.headers.get("location")
+                    if response.status_code not in REDIRECT_STATUSES or not location:
+                        return response
+                    url = urljoin(url, location)
+                raise FetchError("could not load the page: too many redirects")
+        except UnsafeURLError as error:
+            raise FetchError(f"refused: {error}") from error
+        except FetchError:
+            raise
         except Exception as error:
             raise FetchError(f"could not load the page: {error}") from error

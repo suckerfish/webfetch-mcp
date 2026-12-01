@@ -45,12 +45,15 @@ async def fetch_url(
     include_images: bool = False,
     include_tables: bool = True,
     timeout: int = 30,
+    offset: int = 0,
 ) -> dict:
     """Fetch a URL with a browser TLS fingerprint and extract article content.
 
     Gets past many bot checks (Cloudflare, Akamai, DataDome, PerimeterX).
     Fails with an error, not a challenge page, when the site blocks the fetch.
-    Extracts article content via trafilatura.
+    Extracts article content via trafilatura. Only public internet addresses
+    are fetched. Returns at most 40,000 characters; if `next_offset` is set,
+    call again with `offset=next_offset` for the next chunk.
 
     Args:
         url: The URL to fetch.
@@ -61,9 +64,11 @@ async def fetch_url(
         include_images: Include image references in extracted content.
         include_tables: Include tables in extracted content. Default: True.
         timeout: Request timeout in seconds. Default: 30.
+        offset: Character offset to start from. Default: 0.
 
     Returns:
-        Extracted article content with metadata (title, author, date, sitename).
+        Extracted article content with metadata (title, author, date, sitename),
+        total_length, and next_offset (None when there is no more content).
     """
     try:
         client = get_client()
@@ -76,6 +81,7 @@ async def fetch_url(
             include_images=include_images,
             include_tables=include_tables,
             timeout=timeout,
+            offset=offset,
         )
         return result.model_dump()
     except Exception as e:
@@ -83,22 +89,25 @@ async def fetch_url(
 
 
 @mcp.tool()
-async def fetch_raw(url: str, timeout: int = 30) -> dict:
+async def fetch_raw(url: str, timeout: int = 30, offset: int = 0) -> dict:
     """Fetch a URL with a browser TLS fingerprint and return raw HTML.
 
-    Returns the full page HTML without content extraction, truncated at 500KB.
-    Useful when you need the complete page structure.
+    Returns page HTML without content extraction, at most 40,000 characters.
+    If `next_offset` is set, call again with `offset=next_offset` for the next
+    chunk. Useful when you need the page structure.
 
     Args:
         url: The URL to fetch.
         timeout: Request timeout in seconds. Default: 30.
+        offset: Character offset to start from. Default: 0.
 
     Returns:
-        Raw HTML, HTTP status code, final URL (after redirects), and content length.
+        Raw HTML, HTTP status code, final URL (after redirects), content length,
+        and next_offset (None when there is no more content).
     """
     try:
         client = get_client()
-        result = await client.fetch_raw(url, timeout=timeout)
+        result = await client.fetch_raw(url, timeout=timeout, offset=offset)
         return result.model_dump()
     except Exception as e:
         raise ToolError(f"Fetch failed: {e}")
